@@ -12,7 +12,7 @@ foreign page {
 }
 
 // The page reads these by position; keep web/index.html in step.
-Info :: enum { Side, Outcome, Mode, Moves, Last_From, Last_To, Last_Captured, Promoting_To, Computer_To_Move, Must_Jump, Checkers_Left, King_In_Danger, Chain, Second_Move }
+Info :: enum { Side, Outcome, Mode, Moves, Last_From, Last_To, Last_Captured, Promoting_To, Computer_To_Move, Must_Jump, Checkers_Left, King_In_Danger, Chain, Second_Move, Can_Take_Back }
 
 ctx: runtime.Context
 state: game.Game
@@ -49,6 +49,13 @@ promote_to :: proc "c" (kind: i32) {
 }
 
 @(export)
+cancel_promotion :: proc "c" () {
+	context = ctx
+	game.cancel_promotion(&state)
+	show()
+}
+
+@(export)
 computer_move :: proc "c" () {
 	context = ctx
 	game.computer_move(&state)
@@ -79,6 +86,7 @@ show :: proc() {
 		.King_In_Danger = i32(game.king_in_danger(pos)),
 		.Chain = i32(pos.chain),
 		.Second_Move = i32(pos.second),
+		.Can_Take_Back = i32(game.last_own_move(&state) >= 0),
 	}
 	marks := game.board_marks(&state)
 	present(cast([^]u8)&pos.board, cast([^]u8)&marks, cast([^]i32)&info)

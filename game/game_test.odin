@@ -191,6 +191,12 @@ endings :: proc(t: ^testing.T) {
 	take_back(g)
 	testing.expect_value(t, g.pos.outcome, Outcome.Playing)
 	testing.expect_value(t, g.pos.checkers, 1)
+	testing.expect_value(t, last_own_move(g), -1)
+	g.mode = .Human_Checkers
+	append(&g.past, g.pos) // only the computer has moved: nothing to take back
+	testing.expect_value(t, last_own_move(g), -1)
+	clear(&g.past)
+	g.mode = .Two_Players
 
 	// a2 is blocked by the knight on b1 once the king steps away.
 	g.pos = setup({"........", "........", "........", "........", "........", "........", "m.......", ".N..K..."}, .Chess)
@@ -228,8 +234,16 @@ whole_games_stay_sound :: proc(t: ^testing.T) {
 	for seed in 1 ..= 300 {
 		new_game(g, .Two_Players, .Easy)
 		g.rng = u64(seed)
+		danger := false
 		for g.pos.outcome == .Playing {
 			list := moves_of(&g.pos)
+			if g.pos.side == .Checkers {
+				testing.expect_value(t, can_move(&g.pos), list.count > 0)
+				if !g.pos.second && g.pos.chain < 0 do danger = king_in_danger(&g.pos)
+				taken := false
+				for m in list.items[:list.count] do if m.captured >= 0 && g.pos.board[m.captured] == .King do taken = true
+				if taken do testing.expect(t, danger) // the warning never misses
+			}
 			play(g, list.items[random(&g.rng) % u64(list.count)])
 			checkers, kings := 0, 0
 			for k, s in g.pos.board {

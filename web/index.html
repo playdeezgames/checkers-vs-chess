@@ -13,8 +13,10 @@
   #status.danger { color: #ff8a70; }
   #table { position: relative; }
   canvas { display: block; touch-action: manipulation; border-radius: 4px; outline-offset: 3px; }
-  .over { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; background: #17191ce0; text-align: center; overflow: auto; }
+  .over { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; background: #17191ce0; text-align: center; overflow: auto; }
+  .over::before, .over::after { content: ""; margin: auto; } /* centred, but scrolls from the top when too tall */
   .over[hidden] { display: none; }
+  @media (max-width: 600px), (max-height: 600px) { #menu { position: fixed; z-index: 1; background: #17191cf4; } }
   .over h1 { margin: 0; font-size: 28px; }
   .over p { margin: 0; max-width: 30em; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
@@ -45,12 +47,14 @@
       <button data-level="1">Normal</button>
       <button data-level="2">Hard</button>
     </div>
+    <button id="resume" hidden>Back to this game</button>
   </div>
   <div id="promotion" class="over" hidden>
     <p>Yer pawn made it. What does it become?</p>
     <div class="row">
       <button data-kind="5">Queen</button><button data-kind="4">Rook</button><button data-kind="3">Bishop</button><button data-kind="2">Knight</button>
     </div>
+    <button id="cancel">Never mind</button>
   </div>
 </div>
 <div class="row">
@@ -85,7 +89,7 @@ const PATHS = /*PATHS*/{};
 const SHAPES = PIECES.map((name) => name ? new Path2D(PATHS[name]) : null);
 const MAN = 7, CROWN = 8;
 const PICKED = 1, TARGET = 2, LAST = 4, DANGER = 8, MUST_JUMP = 16; // `Mark` in game/game.odin
-const INFO = ["side", "outcome", "mode", "moves", "lastFrom", "lastTo", "lastCaptured", "promotingTo", "computer", "mustJump", "left", "danger", "chain", "second"];
+const INFO = ["side", "outcome", "mode", "moves", "lastFrom", "lastTo", "lastCaptured", "promotingTo", "computer", "mustJump", "left", "danger", "chain", "second", "canTakeBack"];
 const OUTCOMES = [null,
   "The king got jumped. Checkers win!",
   "Every checker is gone. Chess wins!",
@@ -213,17 +217,20 @@ const present = (boardPtr, marksPtr, infoPtr) => {
   } else if (marks.some((m) => m & PICKED)) play("select");
   $("status").textContent = statusText() + ` Checkers left: ${info.left}.`;
   $("status").classList.toggle("danger", !!info.danger && !info.outcome);
-  $("promotion").hidden = info.promotingTo < 0;
+  $("promotion").hidden = info.promotingTo < 0 || !$("menu").hidden;
   if (info.promotingTo >= 0) $("promotion").querySelector("button").focus();
-  $("back").disabled = info.computer || !info.moves;
+  $("back").disabled = info.computer || !info.canTakeBack;
+  pace();
+  redraw();
+};
+const pace = () => {
   clearTimeout(timer);
   // Let the last move be seen, and the page redraw, before the search holds everything up.
   if (info.computer) timer = setTimeout(() => memory.exports.computer_move(), 450);
-  redraw();
 };
 
 const click = (s) => { if (info && $("menu").hidden) memory.exports.click_square(s); };
-canvas.addEventListener("pointerdown", (e) => {
+canvas.addEventListener("click", (e) => { // not pointerdown: a finger may be scrolling the page
   const r = canvas.getBoundingClientRect();
   const x = Math.min(7, Math.max(0, Math.floor((e.clientX - r.left) / r.width * 8)));
   const y = Math.min(7, Math.max(0, Math.floor((e.clientY - r.top) / r.height * 8)));
@@ -252,6 +259,7 @@ document.querySelectorAll("[data-level]").forEach((b) => { b.onclick = () => {
   showLevel();
 }; });
 document.querySelectorAll("[data-mode]").forEach((b) => { b.onclick = () => {
+  if (!memory.exports) return; // still loading
   $("menu").hidden = true;
   info = null;
   memory.exports.start_game(+b.dataset.mode, level, Date.now());
@@ -259,7 +267,29 @@ document.querySelectorAll("[data-mode]").forEach((b) => { b.onclick = () => {
   canvas.focus();
 }; });
 document.querySelectorAll("[data-kind]").forEach((b) => { b.onclick = () => { memory.exports.promote_to(+b.dataset.kind); canvas.focus(); }; });
-$("new").onclick = () => { clearTimeout(timer); $("menu").hidden = false; $("status").textContent = ""; $("back").disabled = true; };
+$("new").onclick = () => {
+  if (!$("menu").hidden) return;
+  clearTimeout(timer);
+  $("promotion").hidden = true;
+  $("resume").hidden = !info || !!info.outcome;
+  $("menu").hidden = false;
+  $("back").disabled = true;
+  $("modes").querySelector("button").focus();
+};
+$("resume").onclick = () => {
+  $("menu").hidden = true;
+  $("promotion").hidden = info.promotingTo < 0;
+  $("back").disabled = info.computer || !info.canTakeBack;
+  canvas.focus();
+  pace();
+};
+const cancel = () => { memory.exports.cancel_promotion(); canvas.focus(); };
+$("cancel").onclick = cancel;
+addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (!$("promotion").hidden) cancel();
+  else if (!$("menu").hidden && !$("resume").hidden) $("resume").click();
+});
 $("back").onclick = () => memory.exports.take_back();
 $("back").disabled = true;
 showLevel();

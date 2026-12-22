@@ -99,19 +99,27 @@ computer_move :: proc(g: ^Game) {
 	if m, ok := choose_move(&g.searcher, &g.pos, g.past[:], g.level, &g.rng); ok do play(g, m)
 }
 
-// Back to a person's last move (one move, not both, of a checkers turn). Nothing happens if there is none.
-take_back :: proc(g: ^Game) {
+// Where in `past` a person's last move is (one move, not both, of a checkers turn), or -1.
+last_own_move :: proc(g: ^Game) -> int {
 	for i := len(g.past) - 1; i >= 0; i -= 1 {
-		old := g.past[i]
+		old := &g.past[i]
 		if old.chain >= 0 do continue
 		if g.mode == .Human_Chess && old.side != .Chess do continue
 		if g.mode == .Human_Checkers && old.side != .Checkers do continue
-		g.pos = old
-		resize(&g.past, i)
-		g.picked, g.promoting_to = -1, -1
-		return
+		return i
 	}
+	return -1
 }
+
+take_back :: proc(g: ^Game) {
+	i := last_own_move(g)
+	if i < 0 do return
+	g.pos = g.past[i]
+	resize(&g.past, i)
+	g.picked, g.promoting_to = -1, -1
+}
+
+cancel_promotion :: proc(g: ^Game) { g.promoting_to = -1 }
 
 must_jump :: proc(g: ^Game) -> bool {
 	if g.pos.side != .Checkers || g.pos.outcome != .Playing do return false
