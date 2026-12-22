@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checkers vs Chess</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: #17191c; color: #d8d4c8; font: 16px/1.4 system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px; }
+  #status { min-height: 1.5em; margin: 0; font-size: 18px; text-align: center; }
+  #status.danger { color: #ff8a70; }
+  #table { position: relative; }
+  canvas { display: block; touch-action: manipulation; border-radius: 4px; outline-offset: 3px; }
+  .over { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; background: #17191ce0; text-align: center; overflow: auto; }
+  .over[hidden] { display: none; }
+  .over h1 { margin: 0; font-size: 28px; }
+  .over p { margin: 0; max-width: 30em; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  button { min-height: 44px; padding: 0 16px; font: inherit; color: #f2ecdc; background: #2c3036; border: 1px solid #6b6f76; border-radius: 6px; cursor: pointer; touch-action: manipulation; }
+  button:hover { background: #3a4048; }
+  button:disabled { opacity: .45; cursor: default; }
+  button[aria-pressed=true] { background: #e8dcc0; color: #17191c; }
+  button:focus-visible, canvas:focus-visible, a:focus-visible { outline: 2px solid #ffd25e; }
+  footer { max-width: 60em; text-align: center; font-size: 12px; color: #9a978e; }
+  footer a { color: #d8d4c8; }
+</style>
+</head>
+<body>
+<p id="status" role="status"></p>
+<div id="table">
+  <canvas id="board" tabindex="0" aria-label="The board. Arrow keys move the cursor, Enter picks and moves."></canvas>
+  <div id="menu" class="over">
+    <h1>Checkers vs Chess</h1>
+    <p>Chess wins by taking every checker, or leaving them no move. Checkers win the second they jump the king.</p>
+    <p>Checkers move twice a turn. A checker may leap over a piece on the edge and off the board; both are gone.</p>
+    <div class="row" id="modes">
+      <button data-mode="0">Two players</button>
+      <button data-mode="1">Play the chess pieces</button>
+      <button data-mode="2">Play the checkers</button>
+    </div>
+    <div class="row" id="levels" role="group" aria-label="How good the computer is">
+      <button data-level="0">Easy</button>
+      <button data-level="1">Normal</button>
+      <button data-level="2">Hard</button>
+    </div>
+  </div>
+  <div id="promotion" class="over" hidden>
+    <p>Yer pawn made it. What does it become?</p>
+    <div class="row">
+      <button data-kind="5">Queen</button><button data-kind="4">Rook</button><button data-kind="3">Bishop</button><button data-kind="2">Knight</button>
+    </div>
+  </div>
+</div>
+<div class="row">
+  <button id="back">Take back</button>
+  <button id="new">New game</button>
+  <button id="sound" aria-pressed="true">Sound</button>
+</div>
+<footer>
+  Checkers vs Chess by TheGrumpyGameDev. Built in Odin and WebAssembly by Claude, an AI agent (Claude Code), at the author's direction.<br>
+  Chess pieces by Skoll from <a href="https://game-icons.net/">game-icons.net</a> (<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>), recoloured.<br>
+  <span class="ll-only" hidden><a href="#" id="feedback-link">Send feedback</a> &middot; </span><a href="https://thegrumpygamedev.itch.io/">itch.io</a> &middot; <a href="https://playdeezgames.github.io/oeuvre-of-splorr/">more games</a>
+</footer>
+<script src="odin.js?v=__BUILD__"></script>
+<script src="lootlocker.js?v=__BUILD__"></script>
+<script>
+// Feedback stays hidden while LL_KEY is empty: no LootLocker game yet (creating one is the author's call).
+const LL_DOMAIN = "", LL_KEY = "";
+const feedback = LL_KEY ? LootLocker({
+  domain: LL_DOMAIN, key: LL_KEY, version: "0.1.0", idKey: "checkers-vs-chess:ll-player",
+}).feedbackDialog({ game: "Checkers vs Chess" }) : null;
+if (feedback) {
+  document.querySelectorAll(".ll-only").forEach((el) => { el.hidden = false; });
+  document.getElementById("feedback-link").addEventListener("click", (e) => { e.preventDefault(); feedback.open(); });
+}
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("board"), ctx = canvas.getContext("2d");
+const memory = new odin.WasmMemoryInterface();
+// The order of `Kind` in game/rules.odin; the paths are Skoll's, filled in by tools/build.sh.
+const PIECES = ["", "pawn", "knight", "bishop", "rook", "queen", "king"];
+const PATHS = /*PATHS*/{};
+const SHAPES = PIECES.map((name) => name ? new Path2D(PATHS[name]) : null);
+const MAN = 7, CROWN = 8;
+const PICKED = 1, TARGET = 2, LAST = 4, DANGER = 8, MUST_JUMP = 16; // `Mark` in game/game.odin
+const INFO = ["side", "outcome", "mode", "moves", "lastFrom", "lastTo", "lastCaptured", "promotingTo", "computer", "mustJump", "left", "danger", "chain", "second"];
+const OUTCOMES = [null,
+  "The king got jumped. Checkers win!",
+  "Every checker is gone. Chess wins!",
+  "The checkers can't move. Chess wins!",
+  "The chess side can't move. It's a draw.",
+  "Same position three times. It's a draw.",
+  "Fifty turns each with nothing happening. It's a draw."];
+
+let board = null, marks = null, info = null, size = 0, cursor = 12, keys = false;
+let slide = null, timer = 0;
+let level = 1;
+try { level = Math.min(2, Math.max(0, parseInt(localStorage.getItem("checkers-vs-chess:level") ?? "1", 10) || 0)); } catch (e) {}
+
+// Whoever plays the checkers against the computer sits behind them.
+const flipped = () => info && info.mode === 2;
+const place = (s) => flipped() ? [7 - s % 8, s >> 3] : [s % 8, 7 - (s >> 3)];
+
+const drawPiece = (kind, x, y) => { // the top left of the square
+  if (kind === MAN || kind === CROWN) {
+    const disc = (dy) => {
+      ctx.beginPath(); ctx.arc(x + .5, y + .5 + dy, .36, 0, 7);
+      ctx.fillStyle = "#c8372d"; ctx.fill();
+      ctx.lineWidth = .04; ctx.strokeStyle = "#3a0d0a"; ctx.stroke();
+      ctx.beginPath(); ctx.arc(x + .5, y + .5 + dy, .25, 0, 7);
+      ctx.lineWidth = .03; ctx.strokeStyle = "#f0958c"; ctx.stroke();
+    };
+    disc(kind === CROWN ? .06 : 0);
+    if (kind === CROWN) {
+      disc(-.06);
+      ctx.beginPath();
+      [[.34, .54], [.32, .32], [.42, .42], [.5, .28], [.58, .42], [.68, .32], [.66, .54]].forEach(([a, b]) => ctx.lineTo(x + a, y + b));
+      ctx.closePath(); ctx.fillStyle = "#ffd25e"; ctx.fill();
+    }
+    return;
+  }
+  ctx.save();
+  ctx.translate(x + .06, y + .04); ctx.scale(.88 / 512, .88 / 512);
+  ctx.lineJoin = "round"; ctx.lineWidth = 36; ctx.strokeStyle = "#1d1a16"; ctx.stroke(SHAPES[kind]);
+  ctx.fillStyle = "#fbf3dd"; ctx.fill(SHAPES[kind]);
+  ctx.restore();
+};
+
+const draw = (now) => {
+  if (!board || !size) return;
+  const k = canvas.width / 8;
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  const t = slide ? Math.min(1, (now - slide.start) / 180) : 1;
+  for (let s = 0; s < 64; s++) {
+    const [x, y] = place(s), m = marks[s];
+    ctx.fillStyle = (s % 8 + (s >> 3)) % 2 ? "#a9b39a" : "#66775f";
+    ctx.fillRect(x, y, 1, 1);
+    if (m & LAST) { ctx.fillStyle = "#ffd25e55"; ctx.fillRect(x, y, 1, 1); }
+    if (m & DANGER) { ctx.fillStyle = "#ff3b1fa0"; ctx.fillRect(x, y, 1, 1); }
+    if (m & (PICKED | MUST_JUMP)) {
+      ctx.lineWidth = .07; ctx.strokeStyle = m & PICKED ? "#fff" : "#ffd25e";
+      ctx.strokeRect(x + .035, y + .035, .93, .93);
+    }
+  }
+  for (let s = 0; s < 64; s++) if (board[s] && !(slide && t < 1 && s === info.lastTo)) drawPiece(board[s], ...place(s));
+  for (let s = 0; s < 64; s++) if (marks[s] & TARGET) {
+    const [x, y] = place(s);
+    ctx.beginPath(); ctx.arc(x + .5, y + .5, board[s] ? .44 : .14, 0, 7);
+    if (board[s]) { ctx.lineWidth = .06; ctx.strokeStyle = "#fff"; ctx.stroke(); }
+    else { ctx.fillStyle = "#fff"; ctx.fill(); ctx.lineWidth = .03; ctx.strokeStyle = "#1d1a16"; ctx.stroke(); }
+  }
+  if (slide && t < 1) {
+    const [ax, ay] = place(info.lastFrom), [bx, by] = place(info.lastTo);
+    drawPiece(board[info.lastTo], ax + (bx - ax) * t, ay + (by - ay) * t);
+    requestAnimationFrame(draw);
+  } else slide = null;
+  if (keys && document.activeElement === canvas) {
+    const [x, y] = place(cursor);
+    ctx.lineWidth = .05; ctx.setLineDash([.12, .08]); ctx.strokeStyle = "#1d1a16";
+    ctx.strokeRect(x + .1, y + .1, .8, .8); ctx.setLineDash([]);
+  }
+};
+const redraw = () => requestAnimationFrame(draw);
+
+const fit = () => {
+  const width = document.documentElement.clientWidth - 16;
+  size = Math.floor(Math.max(240, Math.min(width, innerHeight - 190)));
+  canvas.style.width = canvas.style.height = size + "px";
+  canvas.width = canvas.height = Math.round(size * (devicePixelRatio || 1));
+  redraw();
+};
+addEventListener("resize", fit);
+
+// Sound
+let audio = null, soundOn = true;
+const samples = {};
+const wake = () => {
+  if (audio) { audio.resume(); return; }
+  try { audio = new AudioContext(); } catch (e) { return; }
+  for (const name of ["move", "capture", "check", "end", "select"]) {
+    fetch(`${name}.wav?v=__BUILD__`).then((r) => r.arrayBuffer()).then((b) => audio.decodeAudioData(b)).then((b) => { samples[name] = b; }).catch(() => {});
+  }
+};
+addEventListener("pointerdown", wake); addEventListener("keydown", wake);
+const play = (name) => {
+  if (!audio || !soundOn || !samples[name]) return;
+  const source = audio.createBufferSource(), gain = audio.createGain();
+  gain.gain.value = .4; source.buffer = samples[name];
+  source.connect(gain).connect(audio.destination); source.start();
+};
+$("sound").onclick = () => { soundOn = !soundOn; $("sound").setAttribute("aria-pressed", soundOn); };
+
+const statusText = () => {
+  if (info.outcome) return OUTCOMES[info.outcome];
+  if (info.computer) return "The computer is thinking...";
+  if (info.side === 0) return info.danger ? "Chess to move. Yer king can be jumped!" : "Chess to move.";
+  if (info.chain >= 0) return "Keep jumping!";
+  return `Checkers, move ${info.second ? 2 : 1} of 2.` + (info.mustJump ? " Ya have to jump!" : "");
+};
+
+const present = (boardPtr, marksPtr, infoPtr) => {
+  const before = info, heap = memory.memory.buffer;
+  board = new Uint8Array(heap, boardPtr, 64).slice();
+  marks = new Uint8Array(heap, marksPtr, 64).slice();
+  const values = new Int32Array(heap, infoPtr, INFO.length);
+  info = Object.fromEntries(INFO.map((name, i) => [name, values[i]]));
+  slide = null;
+  if (before && info.moves === before.moves + 1) {
+    if (board[info.lastTo] && !matchMedia("(prefers-reduced-motion: reduce)").matches) slide = { start: performance.now() };
+    play(info.outcome ? "end" : info.side === 0 && info.danger ? "check" : info.lastCaptured ? "capture" : "move");
+  } else if (marks.some((m) => m & PICKED)) play("select");
+  $("status").textContent = statusText() + ` Checkers left: ${info.left}.`;
+  $("status").classList.toggle("danger", !!info.danger && !info.outcome);
+  $("promotion").hidden = info.promotingTo < 0;
+  if (info.promotingTo >= 0) $("promotion").querySelector("button").focus();
+  $("back").disabled = info.computer || !info.moves;
+  clearTimeout(timer);
+  // Let the last move be seen, and the page redraw, before the search holds everything up.
+  if (info.computer) timer = setTimeout(() => memory.exports.computer_move(), 450);
+  redraw();
+};
+
+const click = (s) => { if (info && $("menu").hidden) memory.exports.click_square(s); };
+canvas.addEventListener("pointerdown", (e) => {
+  const r = canvas.getBoundingClientRect();
+  const x = Math.min(7, Math.max(0, Math.floor((e.clientX - r.left) / r.width * 8)));
+  const y = Math.min(7, Math.max(0, Math.floor((e.clientY - r.top) / r.height * 8)));
+  keys = false;
+  cursor = flipped() ? y * 8 + 7 - x : (7 - y) * 8 + x;
+  click(cursor);
+});
+canvas.addEventListener("keydown", (e) => {
+  const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+  if (step) {
+    const way = flipped() ? -1 : 1;
+    const f = cursor % 8 + step[0] * way, r = (cursor >> 3) + step[1] * way;
+    if (f >= 0 && f < 8 && r >= 0 && r < 8) cursor = r * 8 + f;
+  } else if (e.key === "Enter" || e.key === " ") { if (!e.repeat) click(cursor); }
+  else return;
+  keys = true;
+  e.preventDefault();
+  redraw();
+});
+canvas.addEventListener("focus", redraw); canvas.addEventListener("blur", redraw);
+
+const showLevel = () => document.querySelectorAll("[data-level]").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.level === level));
+document.querySelectorAll("[data-level]").forEach((b) => { b.onclick = () => {
+  level = +b.dataset.level;
+  try { localStorage.setItem("checkers-vs-chess:level", level); } catch (e) {}
+  showLevel();
+}; });
+document.querySelectorAll("[data-mode]").forEach((b) => { b.onclick = () => {
+  $("menu").hidden = true;
+  info = null;
+  memory.exports.start_game(+b.dataset.mode, level, Date.now());
+  cursor = info.mode === 2 ? 51 : 12;
+  canvas.focus();
+}; });
+document.querySelectorAll("[data-kind]").forEach((b) => { b.onclick = () => { memory.exports.promote_to(+b.dataset.kind); canvas.focus(); }; });
+$("new").onclick = () => { clearTimeout(timer); $("menu").hidden = false; $("status").textContent = ""; $("back").disabled = true; };
+$("back").onclick = () => memory.exports.take_back();
+$("back").disabled = true;
+showLevel();
+fit();
+odin.runWasm("game.wasm?v=__BUILD__", null, { page: { present } }, memory);
+</script>
+</body>
+</html>
