@@ -2,6 +2,8 @@
 
 Working title. One side plays the chess pieces, the other sixteen checkers. Two players at one screen, or against the computer. Odin, `js_wasm32`, 2D canvas.
 
+Play it: https://playdeezgames.github.io/checkers-vs-chess/
+
 - Chess pieces move as in chess. There is no check: the game is over the second the king is jumped.
 - Checkers move as in checkers: diagonally forward, jumps are forced and chain, crowned on the far row. They fill both rows, eight on each colour of square.
 - The checkers move twice a turn, with the same checker or two. A run of jumps is one move.
